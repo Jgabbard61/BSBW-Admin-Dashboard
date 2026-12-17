@@ -1,0 +1,152 @@
+// Dedicated schema for the Ad Checker section's own database (separate Neon
+// Postgres instance from the portal's main DATABASE_URL - see lib/ad-checker/db.ts).
+// Ported from the standalone ads-scrapper app; kept in its own generator output so
+// it never collides with the portal's main @prisma/client.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../lib/generated/ad-checker-client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("ADCHECKER_DATABASE_URL")
+}
+
+enum Platform {
+  META
+  GOOGLE
+}
+
+// ACTIVE: ads were successfully detected.
+// NOT_DETECTED: the check completed successfully but found no relevant active ads.
+// CHECK_FAILED: the system could not reliably perform the check (API error, CAPTCHA, timeout, rate limit, etc).
+// A CHECK_FAILED result must never be interpreted as "not advertising" and must never
+// overwrite the historical record of a previous ACTIVE check - see lib/ad-checker/activity.ts.
+enum CheckStatus {
+  ACTIVE
+  NOT_DETECTED
+  CHECK_FAILED
+}
+
+model Publisher {
+  id                 String   @id @default(cuid())
+  name               String
+  companyName        String?
+  website            String?
+  domain             String?
+  facebookPageUrl    String?
+  facebookPageId     String?
+  instagramUrl       String?
+  googleAdvertiserId String?
+  otherIdentifiers   Json?
+  // Vendor-submitted (optional, never required) creative/lander links, forwarded
+  // automatically from onboarding when a vendor provides them — see
+  // app/api/ad-checker/publishers/ensure-from-vendor/route.ts. Distinct from
+  // DetectedAd.landingUrl, which is what this tool *finds*, not what a vendor reports.
+  selfReportedCreativeUrl String?
+  selfReportedLanderUrl   String?
+  notes              String?
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  adChecks         AdCheck[]
+  detectedAds      DetectedAd[]
+  activitySnapshot PublisherActivity?
+
+  @@index([domain])
+  @@index([facebookPageId])
+  @@index([googleAdvertiserId])
+}
+
+model AdCheck {
+  id            String      @id @default(cuid())
+  publisherId   String
+  publisher     Publisher   @relation(fields: [publisherId], references: [id], onDelete: Cascade)
+  platform      Platform
+  status        CheckStatus
+  checkedAt     DateTime    @default(now())
+  weekOf        DateTime // Monday of the ISO week this check belongs to, for weekly grouping
+  adsFound      Boolean     @default(false)
+  adCount       Int?
+  provider      String // e.g. "google-ads-transparency-rpc", "scrapecreators", "meta-graph-api"
+  queryUsed     String? // the identifier/query actually used (domain, pageId, advertiserId, etc.)
+  error         String?
+  sourceUrl     String? // link to the Ad Library / Transparency Center source page
+  executionMeta Json? // duration_ms, http_status, raw response size, retry_count, credits_remaining, etc.
+  runId         String?
+  run           CheckRun?   @relation(fields: [runId], references: [id])
+
+  detectedAds DetectedAd[]
+
+  @@index([publisherId, platform, checkedAt])
+  @@index([publisherId, platform, weekOf])
+}
+
+model DetectedAd {
+  id             String    @id @default(cuid())
+  publisherId    String
+  publisher      Publisher @relation(fields: [publisherId], references: [id], onDelete: Cascade)
+  checkId        String
+  check          AdCheck   @relation(fields: [checkId], references: [id], onDelete: Cascade)
+  platform       Platform
+  externalAdId   String? // Meta ad_archive_id / Google creative id (CR...)
+  advertiserId   String? // Google advertiser id (AR...) / Meta page id
+  advertiserName String?
+  status         String? // raw status string from source, if available (e.g. "ACTIVE")
+  firstSeen      DateTime?
+  lastSeen       DateTime?
+  landingDomain  String?
+  landingUrl     String?
+  format         String? // IMAGE, VIDEO, TEXT, etc.
+  sourceUrl      String?
+  rawMetadata    Json?
+  createdAt      DateTime  @default(now())
+
+  @@index([publisherId, platform])
+  @@index([externalAdId])
+}
+
+// Derived/cached activity stats, recalculated from AdCheck history after every run.
+// AdCheck is the source of truth; this table exists purely to avoid recomputing
+// history scans on every dashboard page load.
+model PublisherActivity {
+  id          String    @id @default(cuid())
+  publisherId String    @unique
+  publisher   Publisher @relation(fields: [publisherId], references: [id], onDelete: Cascade)
+
+  metaCurrentStatus      CheckStatus?
+  metaLastActiveAt       DateTime?
+  metaConsecutiveWeeks   Int          @default(0)
+  metaActiveWeeksLast4   Int          @default(0)
+  metaActiveWeeksLast8   Int          @default(0)
+  metaActiveWeeksLast12  Int          @default(0)
+
+  googleCurrentStatus     CheckStatus?
+  googleLastActiveAt      DateTime?
+  googleConsecutiveWeeks  Int          @default(0)
+  googleActiveWeeksLast4  Int          @default(0)
+  googleActiveWeeksLast8  Int          @default(0)
+  googleActiveWeeksLast12 Int          @default(0)
+
+  updatedAt DateTime @updatedAt
+}
+
+model CheckRun {
+  id                 String    @id @default(cuid())
+  startedAt          DateTime  @default(now())
+  finishedAt         DateTime?
+  publishersChecked  Int       @default(0)
+  metaActive         Int       @default(0)
+  metaNotDetected    Int       @default(0)
+  metaFailed         Int       @default(0)
+  googleActive       Int       @default(0)
+  googleNotDetected  Int       @default(0)
+  googleFailed       Int       @default(0)
+  activeBoth         Int       @default(0)
+  triggeredBy        String? // "manual", "cron", "cli"
+  summary            Json?
+
+  adChecks AdCheck[]
+}

@@ -1,0 +1,11 @@
+node_modules/
+.next/
+.build/
+.env
+.env.*
+!.env.example
+.yarn/
+tsconfig.tsbuildinfo
+*.log
+.DS_Store
+lib/generated/
