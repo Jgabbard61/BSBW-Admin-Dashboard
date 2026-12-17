@@ -54,14 +54,29 @@ const nextConfig = {
 
 const fs = require('fs');
 const userConfigPath = path.join(__dirname, 'next.config.user.json');
-const userConfigAllowedKeys = { skipTrailingSlashRedirect: 'boolean', trailingSlash: 'boolean' };
+const userConfigAllowedKeys = { skipTrailingSlashRedirect: 'boolean', trailingSlash: 'boolean', serverExternalPackages: 'string[]', transpilePackages: 'string[]', outputFileTracingIncludes: 'string[] map' };
+const userConfigKeyPaths = {"serverExternalPackages": ["experimental", "serverComponentsExternalPackages"], "outputFileTracingIncludes": ["experimental", "outputFileTracingIncludes"]};
+const isStringList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
+const isStringListMap = (value) => !!value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(isStringList);
+const unionList = (base, extra) => [...new Set([...(base || []), ...extra])];
+const userConfigMerge = {
+  'boolean': (base, value) => value,
+  'string[]': unionList,
+  'string[] map': (base, value) => Object.fromEntries([...Object.keys(base || {}), ...Object.keys(value)].map((route) => [route, unionList((base || {})[route], value[route] || [])])),
+};
+const userConfigCheck = { 'boolean': (value) => typeof value === 'boolean', 'string[]': isStringList, 'string[] map': isStringListMap };
 if (fs.existsSync(userConfigPath)) {
   const userConfig = JSON.parse(fs.readFileSync(userConfigPath, 'utf8'));
   for (const key of Object.keys(userConfig)) {
-    if (typeof userConfig[key] !== userConfigAllowedKeys[key]) {
-      throw new Error(`next.config.user.json: unsupported override "${key}". Supported boolean keys: skipTrailingSlashRedirect, trailingSlash.`);
+    const expected = userConfigAllowedKeys[key];
+    if (!expected || !userConfigCheck[expected](userConfig[key])) {
+      throw new Error(`next.config.user.json: unsupported override "${key}". Supported keys: skipTrailingSlashRedirect (boolean), trailingSlash (boolean), serverExternalPackages (string[]), transpilePackages (string[]), outputFileTracingIncludes (string[] map).`);
     }
-    nextConfig[key] = userConfig[key];
+    const keyPath = userConfigKeyPaths[key] || [key];
+    let target = nextConfig;
+    for (const part of keyPath.slice(0, -1)) target = target[part] = target[part] || {};
+    const leaf = keyPath[keyPath.length - 1];
+    target[leaf] = userConfigMerge[expected](target[leaf], userConfig[key]);
   }
 }
 
