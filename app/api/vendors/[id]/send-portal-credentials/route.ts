@@ -6,6 +6,7 @@ import crypto from 'crypto'
 import bcrypt from 'bcryptjs'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/db'
+import { sendNotificationEmail } from '@/lib/email'
 
 // POST /api/vendors/:id/send-portal-credentials
 // body: { force?: boolean } — force is required to regenerate/resend for a vendor
@@ -42,13 +43,12 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     })
 
     const portalUrl = process.env.VENDOR_PORTAL_URL || ''
-    const notificationId = process.env.NOTIF_ID_VENDOR_PORTAL_INVITE || ''
     let sent = false
     let sendError: string | null = null
 
     if (skipEmail) {
       sendError = 'Email skipped by request — password generated only.'
-    } else if (notificationId && portalUrl) {
+    } else if (portalUrl) {
       const htmlBody = `
         <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;">
           <p style="color: #374151;">Hi ${vendor.contact_name || vendor.company_name},</p>
@@ -61,30 +61,16 @@ export async function POST(req: Request, { params }: { params: { id: string } })
           <p style="color: #6b7280; font-size: 12px;">We'd recommend keeping this password somewhere safe. If you ever lose access, just reach out and we'll issue a new one.</p>
         </div>
       `
-      try {
-        const response = await fetch('https://apps.abacus.ai/api/sendNotificationEmail', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            deployment_token: process.env.ABACUSAI_API_KEY,
-            app_id: process.env.WEB_APP_ID,
-            notification_id: notificationId,
-            subject: 'Your BSBW Inc Vendor Portal Login',
-            body: htmlBody,
-            is_html: true,
-            recipient_email: vendor.email,
-            reply_to: 'Jake@bsbwinc.com',
-            sender_alias: 'BSBW Inc.',
-          }),
-        })
-        const result = await response.json().catch(() => null)
-        sent = Boolean(response.ok && result?.success)
-        if (!sent) sendError = result?.message || `gateway status ${response.status}`
-      } catch (err: any) {
-        sendError = err?.message || 'send failed'
-      }
+      const result = await sendNotificationEmail({
+        subject: 'Your BSBW Inc Vendor Portal Login',
+        body: htmlBody,
+        recipientEmail: vendor.email,
+        replyTo: 'Jake@bsbwinc.com',
+      })
+      sent = result.success
+      if (!sent) sendError = result.message || result.error || 'send failed'
     } else {
-      sendError = 'NOTIF_ID_VENDOR_PORTAL_INVITE or VENDOR_PORTAL_URL is not configured'
+      sendError = 'VENDOR_PORTAL_URL is not configured'
     }
 
     // The password is only returned here so the admin can manually relay it if

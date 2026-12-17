@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { sendNotificationEmail } from '@/lib/email'
 
 function formatMoney(amount: number): string {
   return amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -267,59 +268,25 @@ export async function POST(req: Request) {
     const periodLabel = `${formatDate(data.periodStart)} - ${formatDate(data.periodEnd)}`
     const htmlBody = buildEmailHtml(data)
 
-    const appUrl = process.env.NEXTAUTH_URL || ''
-    const senderDomain = appUrl ? new URL(appUrl).hostname : 'mail.abacusai.app'
-
-    // Send the statement to each recipient (the gateway accepts one address
-    // per request, so we loop and aggregate the results).
+    // Send the statement to each recipient.
     const sent: string[] = []
     const failed: { email: string; reason: string }[] = []
-    let notificationsDisabled = false
 
     for (const recipient of recipients) {
-      try {
-        const response = await fetch('https://apps.abacus.ai/api/sendNotificationEmail', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            deployment_token: process.env.ABACUSAI_API_KEY,
-            app_id: process.env.WEB_APP_ID,
-            notification_id: process.env.NOTIF_ID_VENDOR_BILLING_STATEMENT,
-            subject: `Billing Statement - ${data.vendorName} - ${periodLabel}`,
-            body: htmlBody,
-            is_html: true,
-            recipient_email: recipient,
-            reply_to: 'Jake@bsbwinc.com',
-            sender_email: `noreply@${senderDomain}`,
-            sender_alias: 'BSBW Inc.',
-          }),
-        })
+      const result = await sendNotificationEmail({
+        subject: `Billing Statement - ${data.vendorName} - ${periodLabel}`,
+        body: htmlBody,
+        recipientEmail: recipient,
+        replyTo: 'Jake@bsbwinc.com',
+      })
 
-        const raw = await response.text()
-        let result: any = null
-        try {
-          result = JSON.parse(raw)
-        } catch {
-          console.error('Send statement: non-JSON response from email gateway', recipient, response.status, raw.slice(0, 300))
-          failed.push({ email: recipient, reason: `gateway status ${response.status}` })
-          continue
-        }
-
-        if (!response.ok || !result?.success) {
-          if (result?.notification_disabled) {
-            notificationsDisabled = true
-            continue
-          }
-          console.error('Send statement: email gateway error', recipient, response.status, JSON.stringify(result).slice(0, 300))
-          failed.push({ email: recipient, reason: result?.message || `gateway status ${response.status}` })
-          continue
-        }
-
-        sent.push(recipient)
-      } catch (err: any) {
-        console.error('Send statement: send failed', recipient, err)
-        failed.push({ email: recipient, reason: err?.message || 'send failed' })
+      if (!result.success) {
+        console.error('Send statement: email send error', recipient, result.message || result.error)
+        failed.push({ email: recipient, reason: result.message || result.error || 'send failed' })
+        continue
       }
+
+      sent.push(recipient)
     }
 
     // All recipients failed
@@ -328,11 +295,6 @@ export async function POST(req: Request) {
         { error: `The statement could not be sent. ${failed.map((f) => `${f.email} (${f.reason})`).join('; ')}` },
         { status: 502 }
       )
-    }
-
-    // None sent but notifications disabled
-    if (sent.length === 0 && notificationsDisabled) {
-      return NextResponse.json({ success: true, message: 'Statement skipped (notifications disabled)' })
     }
 
     // Success (possibly partial)

@@ -10,6 +10,7 @@ import {
   type LossAlert, type AlertType,
 } from '@/lib/loss-monitor'
 import { getBusinessDateRange, businessHourNow, BUSINESS_TZ } from '@/lib/business-time'
+import { sendNotificationEmail } from '@/lib/email'
 
 function money(n: number) {
   return n.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -114,34 +115,19 @@ async function handle(req: Request): Promise<NextResponse> {
     const html = buildEmailHtml(result.alerts, dateLabel, result.totalCalls)
 
     const recipients = settings.recipients.split(',').map((r) => r.trim()).filter(Boolean)
-    const appUrl = process.env.NEXTAUTH_URL
-    const senderDomain = appUrl ? new URL(appUrl).hostname : 'mail.abacusai.app'
 
+    const emailSubject = `\u26a0\ufe0f Loss Monitor: ${result.alerts.length} issue(s) flagged \u2014 ${dateLabel}`
     const sendResults: { email: string; ok: boolean }[] = []
     for (const email of recipients) {
-      try {
-        const resp = await fetch('https://apps.abacus.ai/api/sendNotificationEmail', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            deployment_token: process.env.ABACUSAI_API_KEY,
-            app_id: process.env.WEB_APP_ID,
-            notification_id: process.env.NOTIF_ID_LOSS_MONITOR_ALERT,
-            subject: `\u26a0\ufe0f Loss Monitor: ${result.alerts.length} issue(s) flagged \u2014 ${dateLabel}`,
-            body: html,
-            is_html: true,
-            recipient_email: email,
-            reply_to: 'Jake@bsbwinc.com',
-            sender_email: `noreply@${senderDomain}`,
-            sender_alias: 'BSBW Loss Monitor',
-          }),
-        })
-        const r = await resp.json()
-        sendResults.push({ email, ok: !!r.success || !!r.notification_disabled })
-      } catch (e: any) {
-        console.error('Loss alert email failed for', email, e?.message)
-        sendResults.push({ email, ok: false })
-      }
+      const sendResult = await sendNotificationEmail({
+        subject: emailSubject,
+        body: html,
+        recipientEmail: email,
+        replyTo: 'Jake@bsbwinc.com',
+        fromName: 'BSBW Loss Monitor',
+      })
+      if (!sendResult.success) console.error('Loss alert email failed for', email, sendResult.message || sendResult.error)
+      sendResults.push({ email, ok: sendResult.success })
     }
 
     await prisma.loss_monitor_settings.update({
