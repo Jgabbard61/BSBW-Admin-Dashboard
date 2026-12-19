@@ -1,6 +1,13 @@
 import { Resend } from 'resend'
 
-const resend = new Resend(process.env.RESEND_API_KEY)
+// Lazy: the Resend SDK throws at construction time if the key is missing, which
+// would crash this module just from being imported (e.g. during Next.js's build-time
+// page-data collection) if RESEND_API_KEY isn't set yet.
+let resendClient: Resend | null = null
+function getResend(): Resend {
+  if (!resendClient) resendClient = new Resend(process.env.RESEND_API_KEY)
+  return resendClient
+}
 
 export type SendEmailParams = {
   subject: string
@@ -24,7 +31,7 @@ export async function sendNotificationEmail(params: SendEmailParams): Promise<Se
   }
 
   try {
-    const { data, error } = await resend.emails.send({
+    const { data, error } = await getResend().emails.send({
       from: `${params.fromName ?? 'BSBW Inc'} <noreply@bsbwinc.com>`,
       to: params.recipientEmail,
       subject: params.subject,
