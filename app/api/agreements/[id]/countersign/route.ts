@@ -10,7 +10,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
 
   try {
     const res = await fetch(
-      `https://bsbwqa.abacusai.app/onboarding/admin/agreement/${params.id}/countersign`,
+      `${process.env.QA_BACKEND_URL}/onboarding/admin/agreement/${params.id}/countersign`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.QA_BACKEND_API_KEY ?? '' },

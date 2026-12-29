@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 
-const QA_BACKEND_URL = 'https://bsbwqa.abacusai.app'
+const QA_BACKEND_URL = process.env.QA_BACKEND_URL || ''
 const QA_API_KEY = process.env.QA_BACKEND_API_KEY || ''
 
 // POST /api/calls/:id/retry — re-queue a call stuck in 'error' status

@@ -18,7 +18,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     const reason = typeof body?.reason === 'string' ? body.reason.trim() : ''
 
     const res = await fetch(
-      `https://bsbwqa.abacusai.app/onboarding/admin/insertion-orders/${params.id}/void`,
+      `${process.env.QA_BACKEND_URL}/onboarding/admin/insertion-orders/${params.id}/void`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'x-api-key': process.env.QA_BACKEND_API_KEY ?? '' },

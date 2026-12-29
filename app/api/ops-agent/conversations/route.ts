@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 
-const QA_BACKEND_URL = 'https://bsbwqa.abacusai.app'
+const QA_BACKEND_URL = process.env.QA_BACKEND_URL || ''
 // Must match qa-backend's MONITOR_API_KEY — that service enforces this itself
 // (not just this proxy's NextAuth session check), since ops-agent can create
 // buyers, change payouts, and pause/resume vendors.

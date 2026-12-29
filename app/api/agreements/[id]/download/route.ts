@@ -10,7 +10,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
   try {
     const res = await fetch(
-      `https://bsbwqa.abacusai.app/onboarding/admin/agreement/${params.id}/download`,
+      `${process.env.QA_BACKEND_URL}/onboarding/admin/agreement/${params.id}/download`,
       { headers: { 'Accept': 'text/html', 'x-api-key': process.env.QA_BACKEND_API_KEY ?? '' } }
     )
     if (!res.ok) {
