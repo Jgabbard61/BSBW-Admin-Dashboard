@@ -354,25 +354,45 @@ export async function computeVendorDues(
     groups.get(key)!.vendorIds.push(v.id)
   }
 
+  // One full report computation per distinct billing-cycle group (not per vendor —
+  // already deduped above), but there's no reason to run them one after another:
+  // each is an independent fetch against a different period window. A small
+  // concurrency cap keeps this from firing an unbounded burst at Moja/TrackDrive
+  // if a lot of vendors somehow end up on distinct anchor dates.
+  const dueGroups = [...groups.values()]
+    .map((g) => {
+      const { start, end } = getMostRecentEndedPeriodForCycle(g.periodDays, asOf, g.anchorDate)
+      const dueDate = new Date(end.getTime() + g.netDays * 24 * 60 * 60 * 1000)
+      const daysUntilDue = Math.ceil((dueDate.getTime() - nowMs) / 86400000)
+      return { ...g, start, end, dueDate, daysUntilDue }
+    })
+    .filter((g) => g.daysUntilDue <= INVOICE_LEAD_DAYS) // not due soon enough for this cycle
+
+  const CONCURRENCY = 4
+  const groupResults: Array<{ group: (typeof dueGroups)[number]; report: Awaited<ReturnType<typeof fetchVendorReport>> | null }> = []
+  for (let i = 0; i < dueGroups.length; i += CONCURRENCY) {
+    const batch = dueGroups.slice(i, i + CONCURRENCY)
+    const batchResults = await Promise.all(
+      batch.map(async (group) => {
+        const periodStartStr = group.start.toISOString().split('T')[0]
+        const periodEndStr = group.end.toISOString().split('T')[0]
+        try {
+          return { group, report: await fetchVendorReport(periodStartStr, periodEndStr) }
+        } catch {
+          return { group, report: null } // report fetch failing for one cycle must not block the others
+        }
+      }),
+    )
+    groupResults.push(...batchResults)
+  }
+
   const items: VendorDueItem[] = []
+  for (const { group, report } of groupResults) {
+    if (!report) continue
+    const periodStartStr = group.start.toISOString().split('T')[0]
+    const periodEndStr = group.end.toISOString().split('T')[0]
+    const vendorIdSet = new Set(group.vendorIds)
 
-  for (const { periodDays, netDays, anchorDate, vendorIds } of groups.values()) {
-    const { start, end } = getMostRecentEndedPeriodForCycle(periodDays, asOf, anchorDate)
-    const dueDate = new Date(end.getTime() + netDays * 24 * 60 * 60 * 1000)
-    const daysUntilDue = Math.ceil((dueDate.getTime() - nowMs) / 86400000)
-    if (daysUntilDue > INVOICE_LEAD_DAYS) continue // not due soon enough for this cycle
-
-    const periodStartStr = start.toISOString().split('T')[0]
-    const periodEndStr = end.toISOString().split('T')[0]
-
-    let report: Awaited<ReturnType<typeof fetchVendorReport>>
-    try {
-      report = await fetchVendorReport(periodStartStr, periodEndStr)
-    } catch {
-      continue // report fetch failing for one cycle must not block the others
-    }
-
-    const vendorIdSet = new Set(vendorIds)
     for (const row of report.vendors) {
       // vendorId is set for every row linked to a local vendor_profile (via either
       // td_source_id or moja_publisher_id) — orphan rows with no local profile at
@@ -389,8 +409,8 @@ export async function computeVendorDues(
         billingCycleRaw: contract?.billingCycleRaw ?? null,
         periodStart: periodStartStr,
         periodEnd: periodEndStr,
-        dueDate: dueDate.toISOString().split('T')[0],
-        daysUntilDue,
+        dueDate: group.dueDate.toISOString().split('T')[0],
+        daysUntilDue: group.daysUntilDue,
         amount: row.owed,
         offerBreakdown: (row.offerBreakdown ?? []).map((o) => ({
           offer: o.offer,
