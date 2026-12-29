@@ -39,6 +39,18 @@ const DURATION_TOLERANCE_SEC = 20 // bigger disagreement than this => likely a w
 const MAX_AUTO_APPLY_REVENUE = 1000 // never auto-write a correction above this, regardless of settings
 const PUBLISHER_SHARE = 0.85 // fixed RTB split per the IO terms: "BSBW retains 15% of the winning bid amount on RTB campaigns"
 
+// One-to-one phone+time+duration pairing (replaces "any 2nd candidate => ambiguous").
+// A repeat caller phoning twice within the match window produced two legitimate,
+// clearly distinguishable calls that both got marked ambiguous under the old
+// any-candidate-collision rule, even though their durations made the correct
+// pairing obvious. This scores every (call, event) pair sharing a phone number,
+// greedily assigns the best-scoring pairs first (each call and event used at
+// most once), and only falls back to ambiguous when two candidates for the same
+// call are genuinely too close to call.
+const PAIR_ACCEPT_TIME_TOLERANCE_SEC = 120 // real matches line up far tighter than this; generous safety margin
+const PAIR_TIE_THRESHOLD = 5 // scores this close for the same call => can't safely tell which is right
+const PAIR_DURATION_SCORE_WEIGHT = 3
+
 const AUTO_APPLY_SETTING_KEY = 'service_direct_auto_apply'
 const LAST_RUN_SETTING_KEY = 'service_direct_last_run'
 
@@ -73,6 +85,109 @@ export async function getAutoApplyEnabled(): Promise<boolean> {
 
 export async function setAutoApplyEnabled(enabled: boolean): Promise<void> {
   await setSetting(AUTO_APPLY_SETTING_KEY, enabled ? 'true' : 'false')
+}
+
+// --- Phone+time+duration pairing (pure, unit-tested below) -----------------
+
+export interface PairableCall {
+  id: string
+  time: Date
+  durationSec: number // 0 means "no duration data" (matches call.inbound_duration's convention)
+}
+
+export interface PairableEvent {
+  id: string // ServiceDirect lead_id, stringified
+  time: Date
+  durationSec: number | null
+}
+
+export type PairResult =
+  | { kind: 'matched'; eventId: string }
+  | { kind: 'ambiguous'; note: string }
+  | { kind: 'no_candidates' }
+
+// Pairs every call against every event that shares its phone number (caller
+// passes in only the calls/events for ONE phone at a time — grouping by phone
+// happens in runServiceDirectReconciliation). Returns one result per call id.
+export function pairCallsWithEvents(calls: PairableCall[], events: PairableEvent[]): Map<string, PairResult> {
+  type Pair = { call: PairableCall; event: PairableEvent; dtSec: number; durDelta: number | null; score: number }
+
+  const results = new Map<string, PairResult>()
+  const pairsByCall = new Map<string, Pair[]>()
+  const acceptablePairs: Pair[] = []
+
+  for (const call of calls) {
+    const list: Pair[] = []
+    for (const event of events) {
+      const dtSec = Math.abs(call.time.getTime() - event.time.getTime()) / 1000
+      if (dtSec > MATCH_WINDOW_MS / 1000) continue // not even a raw candidate
+      const durDelta =
+        event.durationSec != null && call.durationSec > 0 ? Math.abs(event.durationSec - call.durationSec) : null
+      const score = dtSec + PAIR_DURATION_SCORE_WEIGHT * (durDelta ?? 0)
+      const pair: Pair = { call, event, dtSec, durDelta, score }
+      list.push(pair)
+      if (dtSec <= PAIR_ACCEPT_TIME_TOLERANCE_SEC && (durDelta == null || durDelta <= DURATION_TOLERANCE_SEC)) {
+        acceptablePairs.push(pair)
+      }
+    }
+    pairsByCall.set(call.id, list)
+  }
+
+  // A call with 2+ acceptable candidates whose scores are too close together
+  // can't be auto-paired safely, regardless of what the greedy assignment
+  // below would pick — compute this up front so it overrides any assignment.
+  const ambiguousCallIds = new Set<string>()
+  for (const [callId, list] of pairsByCall) {
+    const acceptableForCall = list
+      .filter((p) => p.dtSec <= PAIR_ACCEPT_TIME_TOLERANCE_SEC && (p.durDelta == null || p.durDelta <= DURATION_TOLERANCE_SEC))
+      .sort((a, b) => a.score - b.score)
+    if (acceptableForCall.length >= 2 && acceptableForCall[1].score - acceptableForCall[0].score <= PAIR_TIE_THRESHOLD) {
+      ambiguousCallIds.add(callId)
+    }
+  }
+
+  // Greedy global assignment, lowest score first, each call and event used at most once.
+  acceptablePairs.sort((a, b) => a.score - b.score)
+  const usedCalls = new Set<string>()
+  const usedEvents = new Set<string>()
+  for (const pair of acceptablePairs) {
+    if (ambiguousCallIds.has(pair.call.id)) continue
+    if (usedCalls.has(pair.call.id) || usedEvents.has(pair.event.id)) continue
+    usedCalls.add(pair.call.id)
+    usedEvents.add(pair.event.id)
+    results.set(pair.call.id, { kind: 'matched', eventId: pair.event.id })
+  }
+
+  for (const call of calls) {
+    if (results.has(call.id)) continue
+    if (ambiguousCallIds.has(call.id)) {
+      results.set(call.id, {
+        kind: 'ambiguous',
+        note: 'Multiple ServiceDirect events matched this phone+time+duration too closely to safely tell apart.',
+      })
+      continue
+    }
+    const list = pairsByCall.get(call.id) ?? []
+    if (list.length === 0) {
+      results.set(call.id, { kind: 'no_candidates' })
+    } else if (list.length === 1) {
+      const only = list[0]
+      results.set(call.id, {
+        kind: 'ambiguous',
+        note: `Matched by phone+time, but durations disagree too much (Moja ${call.durationSec}s vs ServiceDirect ${only.event.durationSec}s) — likely not the same call.`,
+      })
+    } else {
+      // Multiple raw candidates within the broad window, but none close enough
+      // in time/duration to accept, and every acceptable one already lost to a
+      // better-scoring call elsewhere — not safe to guess.
+      results.set(call.id, {
+        kind: 'ambiguous',
+        note: `${list.length} ServiceDirect events matched this phone number within the time window — not safe to auto-match.`,
+      })
+    }
+  }
+
+  return results
 }
 
 export interface ReconcileSummary {
@@ -131,19 +246,43 @@ export async function runServiceDirectReconciliation(): Promise<ReconcileSummary
   summary.sdEventsFetched = sdEvents.length
   summary.mojaCallsExamined = mojaCalls.length
 
-  // Index SD events by normalized phone for fast candidate lookup.
-  const sdByPhone = new Map<string, { event: ServiceDirectEvent; time: Date }[]>()
-  for (const ev of sdEvents) {
-    // Moja's call.inbound_from (what we match against below) is the caller's own
-    // number, not ServiceDirect's call-tracking/DID number — so this must key on
-    // lead_caller_phone_number first. tracking_phone_number is present on nearly
-    // every event, so the old tracking-first order meant this index was almost
-    // always keyed by the wrong number and every call silently failed to match.
+  // Dedupe SD events by lead_id in case ServiceDirect ever returns the same
+  // lead twice (e.g. across overlapping pages), then index by phone AND keep
+  // a by-id lookup for resolving pairCallsWithEvents' matches back to events.
+  const sdEventsById = new Map<string, ServiceDirectEvent>()
+  for (const ev of sdEvents) sdEventsById.set(String(ev.lead_id), ev)
+  const dedupedSdEvents = [...sdEventsById.values()]
+
+  // Group both sides by phone so pairCallsWithEvents only ever compares calls
+  // and events that share a caller number. Moja's call.inbound_from (what we
+  // match against) is the caller's own number, not ServiceDirect's call-
+  // tracking/DID number — so this keys on lead_caller_phone_number first.
+  // tracking_phone_number is present on nearly every event, so the old
+  // tracking-first order meant this was almost always keyed by the wrong
+  // number and every call silently failed to match.
+  const eventsByPhone = new Map<string, PairableEvent[]>()
+  for (const ev of dedupedSdEvents) {
     const phone = normalizePhone(ev.lead_caller_phone_number) || normalizePhone(ev.tracking_phone_number)
     const time = parseTimestamp(ev.event_timestamp)
     if (!phone || !time) continue
-    if (!sdByPhone.has(phone)) sdByPhone.set(phone, [])
-    sdByPhone.get(phone)!.push({ event: ev, time })
+    if (!eventsByPhone.has(phone)) eventsByPhone.set(phone, [])
+    eventsByPhone.get(phone)!.push({ id: String(ev.lead_id), time, durationSec: ev.lead_call_duration })
+  }
+
+  const callsByPhone = new Map<string, PairableCall[]>()
+  for (const call of mojaCalls) {
+    const phone = normalizePhone(call.inbound_from)
+    const callTime = parseTimestamp(call.effective_call_time)
+    if (!phone || !callTime) continue
+    if (!callsByPhone.has(phone)) callsByPhone.set(phone, [])
+    callsByPhone.get(phone)!.push({ id: call.id, time: callTime, durationSec: call.inbound_duration })
+  }
+
+  const pairResults = new Map<string, PairResult>()
+  for (const [phone, calls] of callsByPhone) {
+    for (const [callId, result] of pairCallsWithEvents(calls, eventsByPhone.get(phone) ?? [])) {
+      pairResults.set(callId, result)
+    }
   }
 
   for (const call of mojaCalls) {
@@ -160,25 +299,18 @@ export async function runServiceDirectReconciliation(): Promise<ReconcileSummary
       status = 'ambiguous'
       note = 'Moja call is missing a caller number or call time to match on.'
     } else {
-      const candidates = (sdByPhone.get(phone) ?? []).filter(
-        (c) => Math.abs(c.time.getTime() - callTime.getTime()) <= MATCH_WINDOW_MS
-      )
-      if (candidates.length === 0) {
+      const pairResult = pairResults.get(call.id) ?? { kind: 'no_candidates' }
+      if (pairResult.kind === 'no_candidates') {
         status = 'no_sd_data'
         note = 'No ServiceDirect event found yet for this call (their reporting can lag a day or more) — retried on the next run.'
-      } else if (candidates.length > 1) {
+      } else if (pairResult.kind === 'ambiguous') {
         status = 'ambiguous'
-        note = `${candidates.length} ServiceDirect events matched this phone number within the time window — not safe to auto-match.`
+        note = pairResult.note
       } else {
-        sdMatch = candidates[0].event
-        const sdDuration = sdMatch.lead_call_duration
-        if (
-          sdDuration != null &&
-          call.inbound_duration > 0 &&
-          Math.abs(sdDuration - call.inbound_duration) > DURATION_TOLERANCE_SEC
-        ) {
-          status = 'ambiguous'
-          note = `Matched by phone+time, but durations disagree too much (Moja ${call.inbound_duration}s vs ServiceDirect ${sdDuration}s) — likely not the same call.`
+        sdMatch = sdEventsById.get(pairResult.eventId) ?? null
+        if (!sdMatch) {
+          status = 'no_sd_data'
+          note = 'No ServiceDirect event found yet for this call (their reporting can lag a day or more) — retried on the next run.'
         } else {
           const sdBillable = isPayable(sdMatch.affiliate_payout_outcome)
           const mojaBillable = call.revenue_paid_out > 0
