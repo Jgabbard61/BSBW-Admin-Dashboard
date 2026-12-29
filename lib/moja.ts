@@ -22,6 +22,26 @@ function mojaHeaders(json = false): Record<string, string> {
   return h
 }
 
+// Transient-only retry: 503/502/429 are Moja being temporarily overloaded or
+// rate-limiting, not a real failure - worth a few attempts before giving up.
+// Any other status (4xx auth/validation errors, etc.) fails immediately.
+const RETRYABLE_STATUSES = new Set([429, 502, 503])
+const RETRY_DELAYS_MS = [1000, 3000, 7000]
+
+async function fetchWithRetry(url: string, init: RequestInit, label: string): Promise<Response> {
+  let lastRes: Response | null = null
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    const res = await fetch(url, init)
+    if (res.ok || !RETRYABLE_STATUSES.has(res.status)) return res
+    lastRes = res
+    if (attempt < RETRY_DELAYS_MS.length) {
+      console.error(`Moja API ${res.status} (${label}) - retrying in ${RETRY_DELAYS_MS[attempt]}ms (attempt ${attempt + 1}/${RETRY_DELAYS_MS.length})`)
+      await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]))
+    }
+  }
+  return lastRes!
+}
+
 async function mojaGet<T = any>(endpoint: string, params?: Record<string, string | number | boolean | undefined>): Promise<T> {
   const url = new URL(`${MOJA_API_V1}/${endpoint}`)
   if (params) {
@@ -29,7 +49,7 @@ async function mojaGet<T = any>(endpoint: string, params?: Record<string, string
       if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v))
     })
   }
-  const res = await fetch(url.toString(), { headers: mojaHeaders(), cache: 'no-store' })
+  const res = await fetchWithRetry(url.toString(), { headers: mojaHeaders(), cache: 'no-store' }, `GET ${endpoint}`)
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     console.error(`Moja API error: ${res.status} ${res.statusText} (GET ${endpoint})`, text.slice(0, 300))
@@ -39,12 +59,11 @@ async function mojaGet<T = any>(endpoint: string, params?: Record<string, string
 }
 
 async function mojaPost<T = any>(endpoint: string, body: Record<string, any>): Promise<T> {
-  const res = await fetch(`${MOJA_API_V1}/${endpoint}`, {
-    method: 'POST',
-    headers: mojaHeaders(true),
-    body: JSON.stringify(body),
-    cache: 'no-store',
-  })
+  const res = await fetchWithRetry(
+    `${MOJA_API_V1}/${endpoint}`,
+    { method: 'POST', headers: mojaHeaders(true), body: JSON.stringify(body), cache: 'no-store' },
+    `POST ${endpoint}`
+  )
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     console.error(`Moja API error: ${res.status} ${res.statusText} (POST ${endpoint})`, text.slice(0, 300))
