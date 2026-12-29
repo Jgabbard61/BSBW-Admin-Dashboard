@@ -89,7 +89,7 @@ export function ServiceDirectContent() {
   const loadChecks = useCallback(async () => {
     setLoading(true)
     try {
-      const params = new URLSearchParams({ limit: '200' })
+      const params = new URLSearchParams({ limit: '2000' })
       if (statusFilter !== 'default') params.set('status', statusFilter)
       const res = await fetch(`/api/service-direct/checks?${params.toString()}`)
       const json = await res.json()

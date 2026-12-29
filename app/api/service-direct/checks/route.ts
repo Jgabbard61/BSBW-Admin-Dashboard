@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
 
   const url = new URL(request.url)
   const statusParam = url.searchParams.get('status')
-  const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '100', 10) || 100, 500)
+  const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '100', 10) || 100, 5000)
 
   const where =
     statusParam === 'all'
