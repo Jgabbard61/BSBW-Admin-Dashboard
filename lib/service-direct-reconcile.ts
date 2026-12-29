@@ -134,7 +134,12 @@ export async function runServiceDirectReconciliation(): Promise<ReconcileSummary
   // Index SD events by normalized phone for fast candidate lookup.
   const sdByPhone = new Map<string, { event: ServiceDirectEvent; time: Date }[]>()
   for (const ev of sdEvents) {
-    const phone = normalizePhone(ev.tracking_phone_number) || normalizePhone(ev.lead_caller_phone_number)
+    // Moja's call.inbound_from (what we match against below) is the caller's own
+    // number, not ServiceDirect's call-tracking/DID number — so this must key on
+    // lead_caller_phone_number first. tracking_phone_number is present on nearly
+    // every event, so the old tracking-first order meant this index was almost
+    // always keyed by the wrong number and every call silently failed to match.
+    const phone = normalizePhone(ev.lead_caller_phone_number) || normalizePhone(ev.tracking_phone_number)
     const time = parseTimestamp(ev.event_timestamp)
     if (!phone || !time) continue
     if (!sdByPhone.has(phone)) sdByPhone.set(phone, [])
