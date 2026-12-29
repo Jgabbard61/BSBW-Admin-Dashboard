@@ -122,13 +122,20 @@ export async function computeAllBuyersReport(periodStart: string, periodEnd: str
 
   const byBuyer = new Map<string, BuyerAgg>()
 
-  function addCall(childId: string, buyerName: string, rev: number, pay: number) {
+  function addCall(childId: string, buyerName: string, rev: number, pay: number, isMojaSource = false) {
     if (!childId) return
-    const pKey = buyerParentKey(buyerName)
+    // buyerParentKey/buyerParentLabel exist to roll up TrackDrive's per-campaign
+    // "buyer" naming convention ("CHM - Pest Control", "CHM Auto") under one real
+    // company by its leading token. Moja's buyer field is already the clean, full
+    // company name ("7 Made Media", "Broad Base Media") with no such convention to
+    // unpick - running it through the same first-word split truncated every Moja
+    // buyer down to one word ("7", "Broad", "Scale").
+    const pKey = isMojaSource ? (buyerName || 'Unknown').trim().toUpperCase() : buyerParentKey(buyerName)
+    const label = isMojaSource ? (buyerName || 'Unknown').trim() : buyerParentLabel(buyerName)
     if (!byBuyer.has(pKey)) {
       byBuyer.set(pKey, {
         parentKey: pKey,
-        buyer_name: buyerParentLabel(buyerName),
+        buyer_name: label,
         totalCalls: 0,
         totalRevenue: 0,
         totalPayout: 0,
@@ -159,7 +166,7 @@ export async function computeAllBuyersReport(periodStart: string, periodEnd: str
   }
 
   for (const call of mojaCalls) {
-    addCall(call.buyer_id, call.buyer, call.revenue, call.traffic_source_payout)
+    addCall(call.buyer_id, call.buyer, call.revenue, call.traffic_source_payout, true)
   }
 
   const contacts = await prisma.buyer_billing_contact.findMany({
