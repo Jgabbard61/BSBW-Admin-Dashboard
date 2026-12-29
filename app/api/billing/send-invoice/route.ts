@@ -57,52 +57,32 @@ async function resolveBillTo(data: InvoiceData): Promise<BillTo | undefined> {
 }
 
 // ---------------------------------------------------------------------------
-// PDF generation via the Abacus HTML2PDF API. Invoice PDFs are small, single
-// documents that render in a few seconds, so we poll (bounded well under the
-// gateway timeout) and return the PDF buffer. Returns null on any failure so
-// the email still sends (just without the PDF link).
+// PDF generation via a real headless Chrome (puppeteer-core + a serverless
+// Chromium build), rendering the same HTML that used to go through Abacus's
+// HTML2PDF API. Returns null on any failure so the email still sends (just
+// without the PDF link).
 // ---------------------------------------------------------------------------
-async function generateInvoicePdf(html: string): Promise<Buffer | null> {
-  try {
-    const apiKey = process.env.ABACUSAI_API_KEY
-    if (!apiKey) return null
-    const createResp = await fetch('https://apps.abacus.ai/api/createConvertHtmlToPdfRequest', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        html_content: html,
-        pdf_options: {
-          format: 'A4',
-          print_background: true,
-          margin: { top: '18px', right: '18px', bottom: '18px', left: '18px' },
-        },
-      }),
-    })
-    if (!createResp.ok) return null
-    const created = await createResp.json().catch(() => null)
-    const requestId = created?.request_id
-    if (!requestId) return null
+import puppeteer from 'puppeteer-core'
+import chromium from '@sparticuz/chromium'
 
-    const deadline = Date.now() + 85000
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 2000))
-      const stResp = await fetch('https://apps.abacus.ai/api/getConvertHtmlToPdfStatus', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ request_id: requestId }),
-      })
-      const st = await stResp.json().catch(() => null)
-      const status = st?.status
-      if (status === 'SUCCESS') {
-        const b64 = st?.result?.result
-        return b64 ? Buffer.from(b64, 'base64') : null
-      }
-      if (status === 'FAILED') return null
-    }
-    return null
+async function generateInvoicePdf(html: string): Promise<Buffer | null> {
+  let browser
+  try {
+    const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH || (await chromium.executablePath())
+    browser = await puppeteer.launch({ args: chromium.args, executablePath })
+    const page = await browser.newPage()
+    await page.setContent(html, { waitUntil: 'load' })
+    const pdf = await page.pdf({
+      format: 'A4',
+      printBackground: true,
+      margin: { top: '18px', right: '18px', bottom: '18px', left: '18px' },
+    })
+    return Buffer.from(pdf)
   } catch (err) {
     console.error('Invoice PDF generation failed', err)
     return null
+  } finally {
+    if (browser) await browser.close()
   }
 }
 
