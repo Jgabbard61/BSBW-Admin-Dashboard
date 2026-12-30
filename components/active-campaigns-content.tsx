@@ -53,7 +53,7 @@ export function ActiveCampaignsContent() {
   const [loading, setLoading] = useState(true)
   const [drafts, setDrafts] = useState<Record<string, DraftFields>>({})
   const [savingId, setSavingId] = useState<string | null>(null)
-  const [showPublished, setShowPublished] = useState(false)
+  const [showPublished, setShowPublished] = useState(true)
 
   useEffect(() => {
     void load()
@@ -91,7 +91,10 @@ export function ActiveCampaignsContent() {
     () => campaigns.filter((c) => !c.is_active).sort((a, b) => Number(b.moja_live) - Number(a.moja_live)),
     [campaigns]
   )
-  const published = useMemo(() => campaigns.filter((c) => c.is_active), [campaigns])
+  const published = useMemo(
+    () => campaigns.filter((c) => c.is_active).sort((a, b) => Number(b.moja_live) - Number(a.moja_live)),
+    [campaigns]
+  )
 
   function updateDraft(id: string, patch: Partial<DraftFields>) {
     setDrafts((prev) => ({ ...prev, [id]: { ...(prev[id] ?? toDraft(campaigns.find((c) => c.id === id)!)), ...patch } }))
@@ -141,12 +144,54 @@ export function ActiveCampaignsContent() {
         }
       />
 
-      <div className="mt-4 space-y-3">
-        {loading ? (
-          <div className="flex items-center justify-center py-16 text-muted-foreground">
-            <Loader2 className="h-5 w-5 animate-spin mr-2" /> Loading...
+      {loading ? (
+        <div className="flex items-center justify-center py-16 text-muted-foreground">
+          <Loader2 className="h-5 w-5 animate-spin mr-2" /> Loading...
+        </div>
+      ) : (
+        <>
+          <div className="mt-4">
+            <button
+              type="button"
+              className="text-sm text-muted-foreground hover:text-foreground underline underline-offset-2"
+              onClick={() => setShowPublished((v) => !v)}
+            >
+              {showPublished ? 'Hide' : 'Show'} the {published.length} campaign{published.length === 1 ? '' : 's'} already on the portal
+            </button>
+            {showPublished && (
+              <div className="mt-3 space-y-2">
+                {published.map((c) => (
+                  <Card key={c.id}>
+                    <CardContent className="p-3 flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <span className="font-medium truncate">{c.name}</span>
+                        <span className="text-sm text-muted-foreground">${c.payout}</span>
+                        {c.moja_live ? (
+                          <Badge variant="outline" className="text-green-700 border-green-300 gap-1">
+                            <CheckCircle2 className="h-3 w-3" /> Live on Moja
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="text-muted-foreground gap-1">
+                            <XCircle className="h-3 w-3" /> Not live on Moja
+                          </Badge>
+                        )}
+                      </div>
+                      <Button size="sm" variant="outline" onClick={() => void setVisibility(c, false)} disabled={savingId === c.id}>
+                        {savingId === c.id ? <Loader2 className="h-3.5 w-3.5 mr-2 animate-spin" /> : <EyeOff className="h-3.5 w-3.5 mr-2" />}
+                        Hide
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
           </div>
-        ) : pending.length === 0 ? (
+
+          {pending.length > 0 && (
+            <p className="text-sm font-medium text-muted-foreground mt-6 mb-2">Needs review before going live</p>
+          )}
+          <div className="space-y-3">
+            {pending.length === 0 ? (
           <p className="text-sm text-muted-foreground py-10 text-center">
             Nothing waiting for review — every synced campaign is either already on the portal or hidden on purpose.
           </p>
@@ -231,45 +276,10 @@ export function ActiveCampaignsContent() {
               </Card>
             )
           })
-        )}
-      </div>
-
-      <div className="mt-6">
-        <button
-          type="button"
-          className="text-sm text-muted-foreground hover:text-foreground underline underline-offset-2"
-          onClick={() => setShowPublished((v) => !v)}
-        >
-          {showPublished ? 'Hide' : 'Show'} the {published.length} campaign{published.length === 1 ? '' : 's'} already on the portal
-        </button>
-        {showPublished && (
-          <div className="mt-3 space-y-2">
-            {published.map((c) => (
-              <Card key={c.id}>
-                <CardContent className="p-3 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-2 flex-wrap min-w-0">
-                    <span className="font-medium truncate">{c.name}</span>
-                    <span className="text-sm text-muted-foreground">${c.payout}</span>
-                    {c.moja_live ? (
-                      <Badge variant="outline" className="text-green-700 border-green-300 gap-1">
-                        <CheckCircle2 className="h-3 w-3" /> Live on Moja
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline" className="text-muted-foreground gap-1">
-                        <XCircle className="h-3 w-3" /> Not live on Moja
-                      </Badge>
-                    )}
-                  </div>
-                  <Button size="sm" variant="outline" onClick={() => void setVisibility(c, false)} disabled={savingId === c.id}>
-                    {savingId === c.id ? <Loader2 className="h-3.5 w-3.5 mr-2 animate-spin" /> : <EyeOff className="h-3.5 w-3.5 mr-2" />}
-                    Hide
-                  </Button>
-                </CardContent>
-              </Card>
-            ))}
+            )}
           </div>
-        )}
-      </div>
+        </>
+      )}
     </div>
   )
 }
