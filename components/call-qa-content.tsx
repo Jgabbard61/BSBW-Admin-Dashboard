@@ -158,6 +158,8 @@ export function CallQAContent() {
   const [total, setTotal] = useState(0)
   const [viewCall, setViewCall] = useState<CallRecord | null>(null)
   const [retryingId, setRetryingId] = useState<string | null>(null)
+  const [mojaCallLogId, setMojaCallLogId] = useState('')
+  const [reprocessingMoja, setReprocessingMoja] = useState(false)
   const [confirmingFlagId, setConfirmingFlagId] = useState<string | null>(null)
   const [transcriptCall, setTranscriptCall] = useState<CallRecord | null>(null)
 
@@ -199,6 +201,30 @@ export function CallQAContent() {
     }
     setRetryingId(null)
   }, [fetchCalls])
+
+  const reprocessMojaCall = useCallback(async () => {
+    const id = mojaCallLogId.trim()
+    if (!id) return
+    setReprocessingMoja(true)
+    try {
+      const res = await fetch(`/api/calls/reprocess-moja/${encodeURIComponent(id)}`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data?.error || 'Failed to reprocess call')
+        return
+      }
+      if (data?.skipped) {
+        toast.info(`Not reprocessed: ${data.skipped}`)
+      } else {
+        toast.success('Call found in Moja and queued for QA — refresh in a moment to see the result')
+        setMojaCallLogId('')
+        await fetchCalls()
+      }
+    } catch {
+      toast.error('Failed to reprocess call')
+    }
+    setReprocessingMoja(false)
+  }, [mojaCallLogId, fetchCalls])
 
   const toggleFlagConfirm = useCallback(async (callId: string, confirmed: boolean) => {
     setConfirmingFlagId(callId)
@@ -255,6 +281,29 @@ export function CallQAContent() {
           </div>
         </div>
       </div>
+
+      <Card>
+        <CardContent className="p-4">
+          <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
+            <div className="flex-1 space-y-1">
+              <Label htmlFor="moja-reprocess" className="text-xs text-muted-foreground">
+                Reprocess by Moja call ID (for calls missed entirely — never reached this dashboard)
+              </Label>
+              <Input
+                id="moja-reprocess"
+                placeholder="e.g. 7077ea75-7e71-1240-e78e-069b81cb98a1"
+                value={mojaCallLogId}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setMojaCallLogId(e.target.value)}
+                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') reprocessMojaCall() }}
+              />
+            </div>
+            <Button onClick={reprocessMojaCall} disabled={reprocessingMoja || !mojaCallLogId.trim()}>
+              <RotateCw className={cn('h-4 w-4 mr-1.5', reprocessingMoja && 'animate-spin')} />
+              Reprocess
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardContent className="p-0">
